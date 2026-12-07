@@ -12,13 +12,32 @@
   <img alt="The panel with sample data: Wi-Fi status, two VPN rows with connect buttons, four Claude profiles with quota bars, other tools, CPU and RAM" src="docs/screenshot.jpg" width="380">
 </p>
 
+## Menus
+
+**Menu bar**
+- **Menu bar icon** - the gauge opens the panel; it shows your chosen quotas, and a small shield when a VPN is up.
+
+**Panel** (opens from the icon)
+- **Header** - Wi-Fi status, live speed, a sign-in alert when the network needs one, today's usage (opens Usage History), **Refresh** and **Settings**.
+- **Claude Profiles** - quota bars per profile, one-click open, and **New profile**.
+- **Other Tools** - Codex and Antigravity quota; OpenCode, GitHub Copilot and Cursor show when they were last used.
+- **VPN** - one row per VPN with connect and disconnect.
+- **Recent Sessions** - the latest local AI sessions, collapsible.
+- **CPU, RAM and Pressure** - with a button that opens Activity Monitor.
+
+**Settings window**
+- **Claude** - which profiles appear, their names, colors and launchers.
+- **Display** - menu bar content, quota as left or used, units, which tools and VPNs appear.
+- **Portal** - auto-login, sign-in details, check interval, **Detect** and **Diagnose**.
+- **General** - update interval, Wi-Fi interface, start at login, notifications, usage history, log, Quit.
+
 ## Features
 
-- **AI quota.** Claude's 5-hour and weekly quota per account, plus live Codex and Antigravity quota. Every number shows its age. OpenCode, GitHub Copilot and Cursor show when they were last used.
+- **AI quota.** Claude's 5-hour and weekly quota per account, plus live Codex and Antigravity quota, each with its age.
 - **Claude profiles.** Open a profile in one click, create one with its own launcher, or move one to the Trash.
-- **VPN.** Connect or disconnect each VPN with one click, without opening the VPN app. A small shield on the menu bar icon shows one is up. Hide the ones you do not need.
-- **Portal sign-in.** Signs in to a Wi-Fi login page by itself after a network change or wake. **Detect** finds a new portal's address for you.
-- **Notifications (optional).** A sign-in that failed, a VPN that dropped, or a quota at 10% or less, once per reset.
+- **VPN.** Connect or disconnect each VPN with one click, without opening the VPN app.
+- **Portal sign-in.** Signs in to a Wi-Fi login page by itself after a network change or wake; **Detect** finds a new portal's address.
+- **Notifications (optional).** A failed sign-in, a VPN that dropped, or a quota at 10% or less, once per reset.
 - **Meters.** Speed, today's usage, 30-day history, CPU, RAM and memory pressure.
 - **Light.** Live AI numbers are read only at launch and when the panel opens, and no helper stays running.
 
@@ -63,15 +82,6 @@ open "/Applications/AI Meter Bar.app"
 2. **Portal sign-in:** join the Wi-Fi while signed out. The panel says "This Wi-Fi has a login page"; click **Set up**, check the address **Detect** filled in, type the username and password, then **Save**.
 3. **VPN:** a VPN shows up once it is listed in System Settings, VPN. For OpenVPN Connect this needs version 3.9 or later. Hide any VPN in **Settings**, **Display**.
 
-## Settings
-
-| Tab | What it holds |
-| --- | --- |
-| **Claude** | Which profiles appear, their names, colors and launchers |
-| **Display** | Menu bar content, quota as left or used, units, which tools and VPNs appear |
-| **Portal** | Auto-login, sign-in details, check interval, **Detect** and **Diagnose**, which read the portal and send nothing |
-| **General** | Update interval, Wi-Fi interface, start at login, notifications, usage history, log, Quit |
-
 ## Scripts
 
 | Command | What it does |
@@ -88,26 +98,17 @@ Versions follow [Semantic Versioning](https://semver.org) as `vMAJOR.MINOR.PATCH
 per version, cut from `main`. The version lives in `macos-app/Info.plist`, and the release PR bumps it as its last
 commit.
 
-- **PATCH** (`2.0.0` to `2.0.1`): bug fixes, performance, text or style polish.
-- **MINOR** (`2.0.1` to `2.1.0`): a new tool row, panel card, setting or integration; existing settings keep working.
-- **MAJOR** (`2.1.0` to `3.0.0`): you must act to upgrade, such as a removed feature, a sign-in or setting to enter
-  again, or a new system permission.
-- Docs and test-only changes ship with the next release.
-
-```mermaid
-flowchart LR
-  B["Release PR: chore(release): bump version"] --> C["Unit tests and build pass"] --> M["Merge into main"] --> T["Tag vX.Y.Z and publish the GitHub Release"]
-```
-
-Build and install from the tagged commit, so the app's version and commit stamp match the release. Release notes list
-what's new, fixes, upgrade notes when you must act, the pull requests, and the full changelog link.
+- **PATCH**: bug fixes, performance, text or style polish.
+- **MINOR**: a new tool row, panel card, setting or integration; existing settings keep working.
+- **MAJOR**: you must act to upgrade, such as a removed feature, a sign-in or setting to enter again, or a new system permission.
+- Docs and test-only changes ship with the next release. Build and install from the tagged commit, so the app's version matches the release.
 
 ## Security and privacy
 
 - The portal password lives only in the Keychain, and goes only to the Login URL's address, or to the Wi-Fi gateway once your portal marker matches.
-- It is saved together with the Login URL and marker. If either is changed outside Settings, sign-in is refused until you save again.
+- It is saved with the Login URL and marker. If either is changed outside Settings, sign-in is refused until you save again.
 - Logs never contain a password, portal address, IP or VPN name.
-- The bar holds no AI login. Codex's own tool signs itself in and ends after answering; Antigravity is asked only on this Mac's loopback address.
+- The bar holds no AI login. Codex's own tool signs itself in; Antigravity is asked only on this Mac's loopback address.
 - The VPN app keeps its profiles and passwords. The bar stores only the IDs of VPNs you hide.
 - Portals use plain HTTP, so sign in only on networks you trust.
 
@@ -118,14 +119,11 @@ what's new, fixes, upgrade notes when you must act, the pull requests, and the f
 - One VPN app runs one tunnel at a time, so connecting a second profile of the same app ends the first.
 - MikroTik CHAP portals are not supported. **Diagnose** tells you if a page looks like one.
 - Builds are ad-hoc signed until you run `make-signing-identity.sh` or set `CODESIGN_IDENTITY`, so each rebuild asks once for Keychain access.
-- The panel's glass popover costs macOS about 80 MB for a moment the first time it opens; the app itself stays near 40 MB.
 
 Developer notes: [macos-app/README.md](macos-app/README.md).
 
 ## Credits
 
 Tool marks come from [Lobe Icons](https://github.com/lobehub/lobe-icons) 1.98.0 (MIT). The trademarks belong to their owners, and the marks only identify each tool.
-
-## Author
 
 Built by [David Immanuel Widagdo](https://github.com/davidwidagdo). Licensed under [MIT](LICENSE).
