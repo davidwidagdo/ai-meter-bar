@@ -178,6 +178,112 @@ enum CodexAppServerParser {
     }
 }
 
+// Reads the two replies of one Claude Code session: who is signed in, then that account's limits.
+struct ClaudeCodeReplies {
+    static let accountRequest = "account"
+    static let usageRequest = "usage"
+    private static let maxText = 48
+    private static let maxAccount = 64
+    private static let maxLimits = 16
+    private static let maxScoped = 4
+
+    let label: String
+    let now: Date
+    private var account: String?
+
+    init(label: String, now: Date) {
+        self.label = label
+        self.now = now
+    }
+
+    // Nil until the usage reply arrives. The sign-in reply also holds an email, which is never read.
+    mutating func consume(_ line: Data) -> LiveRead<ClaudeCodeAccount>? {
+        guard let root = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+              root["type"] as? String == "control_response",
+              let reply = root["response"] as? [String: Any], let id = reply["request_id"] as? String,
+              id == Self.accountRequest || id == Self.usageRequest else { return nil }
+        guard reply["subtype"] as? String == "success", let body = reply["response"] as? [String: Any] else { return .unavailable }
+        if id == Self.accountRequest {
+            account = (body["stored_login_organization_uuid"] as? String).flatMap { $0.isEmpty || $0.count > Self.maxAccount ? nil : $0 }
+            return nil
+        }
+        guard let limits = body["rate_limits"] as? [String: Any], var reading = Self.reading(limits, now: now) else { return .empty }
+        reading.account = account
+        let plan = (body["subscription_type"] as? String).map { String($0.prefix(Self.maxText)) }
+        return .reading(ClaudeCodeAccount(label: label, plan: plan, reading: reading))
+    }
+
+    private static func reading(_ limits: [String: Any], now: Date) -> ClaudeUsageReading? {
+        var five: (Double, Date?)?, week: (Double, Date?)?
+        var scoped: [ScopedQuota] = []
+        for limit in (limits["limits"] as? [[String: Any]] ?? []).prefix(maxLimits) {
+            guard let used = percent(limit["percent"]) else { continue }
+            let reset = (limit["resets_at"] as? String).flatMap(date)
+            switch limit["kind"] as? String {
+            case "session":    five = five ?? (used, reset)
+            case "weekly_all": week = week ?? (used, reset)
+            case "weekly_scoped":
+                let model = ((limit["scope"] as? [String: Any])?["model"] as? [String: Any])?["display_name"] as? String
+                if let name = model, !name.isEmpty, scoped.count < maxScoped {
+                    scoped.append(ScopedQuota(name: String(name.prefix(maxText)), used: used, resetsAt: reset))
+                }
+            default: break
+            }
+        }
+        // Older versions send only the named windows.
+        five = five ?? window(limits["five_hour"])
+        week = week ?? window(limits["seven_day"])
+        guard five != nil || week != nil else { return nil }
+        return ClaudeUsageReading(date: now, fiveHourUsed: five?.0, weekUsed: week?.0, account: nil,
+                                  fiveHourResetsAt: five?.1, weekResetsAt: week?.1, scoped: scoped)
+    }
+
+    private static func window(_ value: Any?) -> (Double, Date?)? {
+        guard let object = value as? [String: Any], let used = percent(object["utilization"]) else { return nil }
+        return (used, (object["resets_at"] as? String).flatMap(date))
+    }
+
+    private static func percent(_ value: Any?) -> Double? {
+        guard let number = (value as? NSNumber)?.doubleValue, number.isFinite, number >= 0 else { return nil }
+        return min(100, number)
+    }
+
+    private static func date(_ text: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let value = formatter.date(from: text) { return value }
+        formatter.formatOptions = [.withInternetDateTime]
+        // A long fraction may not parse, so the text is tried again without it.
+        return formatter.date(from: text.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression))
+    }
+}
+
+struct ClaudeCodeFolder: Equatable {
+    let label: String
+    let configDir: URL?
+}
+
+enum ClaudeCodeFolders {
+    private static let marker = ".claude.json"
+    private static let defaultName = ".claude"
+    private static let maxExtra = 5
+
+    // The default folder, then hidden home folders Claude Code has written its settings into.
+    static func found(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [ClaudeCodeFolder] {
+        let files = FileManager.default
+        var folders: [ClaudeCodeFolder] = []
+        if files.fileExists(atPath: home.appendingPathComponent(defaultName).path) || files.fileExists(atPath: home.appendingPathComponent(marker).path) {
+            // Naming the default folder makes Claude Code look for a different sign-in.
+            folders.append(ClaudeCodeFolder(label: "", configDir: nil))
+        }
+        let names = ((try? files.contentsOfDirectory(atPath: home.path)) ?? []).filter { $0.hasPrefix(".") && $0 != defaultName }.sorted()
+        let extra = names.lazy.map { home.appendingPathComponent($0) }
+            .filter { files.fileExists(atPath: $0.appendingPathComponent(marker).path) }
+            .prefix(maxExtra)
+        return folders + extra.map { ClaudeCodeFolder(label: $0.lastPathComponent, configDir: $0) }
+    }
+}
+
 enum AntigravityStatusParser {
     private static let maxRows = 4
     private static let maxText = 48

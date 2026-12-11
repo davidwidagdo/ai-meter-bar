@@ -23,6 +23,7 @@ final class SettingsClaudeTab {
     private var switches: [String: NSSwitch] = [:]
     private(set) lazy var view: NSView = build()
 
+    private let liveCheck = SettingsUI.check("Live quota from Claude Code")
     private func build() -> NSView {
         let add = SettingsUI.button("New Profile") { [weak self] in self?.onNewProfile?() }
         add.image = UI.symbol("plus", size: 10, weight: .semibold, description: "New Profile")
@@ -30,16 +31,20 @@ final class SettingsClaudeTab {
         let header = UI.row([SettingsUI.title("Claude Profiles"), UI.spacer(), add], spacing: 8)
         UI.fix(header, width: SettingsUI.width)
         let note = SettingsUI.note("Hiding a profile never deletes its folder or sign-in.")
-        return SettingsUI.column([header, SettingsUI.list(rows), note])
+        liveCheck.toolTip = "Asks Claude Code for each signed-in account's quota. It never reads a sign-in."
+        return SettingsUI.column([header, SettingsUI.list(rows), note, liveCheck])
     }
 
     func load() {
         switches.removeAll()
+        liveCheck.state = Settings.shared.showClaudeCode ? .on : .off
+        liveCheck.isHidden = !(ClaudeCodeCLI.isInstalled || AppMode.isDemo)
         rebuild()
     }
 
     func save(to settings: Settings) {
         settings.hiddenProfiles = Set(switches.filter { $0.value.state == .off }.keys)
+        settings.showClaudeCode = liveCheck.state == .on
     }
 
     func rebuild() {

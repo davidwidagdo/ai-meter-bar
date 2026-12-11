@@ -20,32 +20,32 @@
 **Panel** (opens from the icon)
 - **Header** - Wi-Fi status, live speed, a sign-in alert when the network needs one, today's usage (opens Usage History), **Refresh** and **Settings**.
 - **Claude Profiles** - quota bars per profile, one-click open, and **New profile**.
-- **Other Tools** - Codex and Antigravity quota; OpenCode, GitHub Copilot and Cursor show when they were last used.
+- **Other Tools** - Claude Code, Codex and Antigravity quota; OpenCode, GitHub Copilot and Cursor show when they were last used.
 - **VPN** - one row per VPN with connect and disconnect.
 - **Recent Sessions** - the latest local AI sessions, collapsible.
 - **CPU, RAM and Pressure** - with a button that opens Activity Monitor.
 
 **Settings window**
-- **Claude** - which profiles appear, their names, colors and launchers.
+- **Claude** - which profiles appear, their names, colors and launchers, and live quota from Claude Code.
 - **Display** - menu bar content, quota as left or used, units, which tools and VPNs appear.
 - **Portal** - auto-login, sign-in details, check interval, **Detect** and **Diagnose**.
 - **General** - update interval, Wi-Fi interface, start at login, notifications, usage history, log, Quit.
 
 ## Features
 
-- **AI quota.** Claude's 5-hour and weekly quota per account, plus live Codex and Antigravity quota, each with its age.
+- **AI quota.** Live Claude quota per account from Claude Code (5-hour, weekly and per-model windows, with reset times), plus live Codex and Antigravity quota, each with its age.
 - **Claude profiles.** Open a profile in one click, create one with its own launcher, or move one to the Trash.
 - **VPN.** Connect or disconnect each VPN with one click, without opening the VPN app.
 - **Portal sign-in.** Signs in to a Wi-Fi login page by itself after a network change or wake; **Detect** finds a new portal's address.
 - **Notifications (optional).** A failed sign-in, a VPN that dropped, or a quota at 10% or less, once per reset.
 - **Meters.** Speed, today's usage, 30-day history, CPU, RAM and memory pressure.
-- **Light.** Live AI numbers are read only at launch and when the panel opens, and no helper stays running.
+- **Light.** Each tool is asked for a moment and ended again, about once a minute while the menu bar shows AI quota. No helper stays running, and live reads pause in Low Power Mode.
 
 ## How it works
 
 ```mermaid
 flowchart TD
-  A[Claude usage files] --> P[Panel and menu bar]
+  A[Claude Code and Claude usage files] --> P[Panel and menu bar]
   B[Codex and Antigravity] --> P
   V[VPNs in macOS] --> P
   N[Wi-Fi and system] --> P
@@ -108,13 +108,16 @@ commit.
 - The portal password lives only in the Keychain, and goes only to the Login URL's address, or to the Wi-Fi gateway once your portal marker matches.
 - It is saved with the Login URL and marker. If either is changed outside Settings, sign-in is refused until you save again.
 - Logs never contain a password, portal address, IP or VPN name.
-- The bar holds no AI login. Codex's own tool signs itself in; Antigravity is asked only on this Mac's loopback address.
+- The bar holds no AI login and reads none. Claude Code and Codex are asked through their own commands, which sign themselves in; Antigravity is asked only on this Mac's loopback address.
+- Claude Code starts in safe mode for each read, so your hooks, plugins and MCP servers do not run.
 - The VPN app keeps its profiles and passwords. The bar stores only the IDs of VPNs you hide.
 - Portals use plain HTTP, so sign in only on networks you trust.
 
 ## Limits
 
-- Claude's usage is only as fresh as Claude's last save. When Claude pauses its own check, use **Refresh** in Claude's menu bar menu.
+- Live Claude quota needs Claude Code, signed in to the same account as the profile. It is found in `~/.local/bin`, Homebrew's folders or `~/.claude/local`; other accounts are found as hidden folders in your home folder that Claude Code has set up.
+- Without Claude Code, Claude's usage is only as fresh as Claude's last save. When Claude pauses its own check, use **Refresh** in Claude's menu bar menu.
+- Claude Code's usage request is not a public interface either, so an update could change it; the bar then falls back to Claude's usage file.
 - Antigravity's quota needs Antigravity to be open. Its local server and Claude's `--user-data-dir` option are not public interfaces, so an update could change them.
 - One VPN app runs one tunnel at a time, so connecting a second profile of the same app ends the first.
 - MikroTik CHAP portals are not supported. **Diagnose** tells you if a page looks like one.

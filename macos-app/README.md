@@ -43,8 +43,8 @@ Developer notes. See the [main README](../README.md) for what the app does.
 - **HTTP.** `NSAllowsArbitraryLoads` is on because portals and the connectivity probe use plain HTTP.
 
 **AI usage**
-- **Live numbers.** At launch and on panel open, at most every 30 seconds. Codex: `codex app-server` from a fixed path, asked for rate limits, then ended. Antigravity: its `language_server` on the loopback ports that process owns. Session values are never stored or logged.
-- **Accounts.** Each Claude sample names its account; profiles on one account show its newest reading. The account ID is never shown or logged.
+- **Live numbers.** At launch, on panel open and every minute while the menu bar shows AI quota (not in Low Power Mode), at most every 30 seconds; Claude Code at most every 2 minutes. Claude Code: `claude --safe-mode --print` with stream-json input, one process per config folder, asked `get_usage`, then ended. Codex: `codex app-server` from a fixed path, asked for rate limits, then ended. Antigravity: its `language_server` on the loopback ports that process owns. Session values are never stored or logged.
+- **Accounts.** Each Claude sample names its account; profiles on one account show its newest reading. A live reading under 15 minutes old wins over a file sample. A Claude Code account no profile uses gets its own row. The account ID is never shown or logged.
 - **Vendor files.** Opened without following a link, then checked on the open file: regular, owned by this user, bounded.
 - **Stale readings.** A tool that answers with no numbers, as after a sign-out, clears its last reading; no answer keeps it. Antigravity's reply counts only if the same server process is still running.
 
