@@ -150,8 +150,13 @@ func testProfileTrash() {
     moved = []
     T.eq(ClaudeLauncher.moveToTrash(name: "My-Team", in: apps) { moved.append($0.lastPathComponent) }, true, "a multi-word launcher is found from its folder name")
     launcher("My Crew", identifier: ProfileNames.launcherIdentifier("My Crew"))
-    T.eq(ClaudeLauncher.exists(name: "My-Crew", in: apps), true, "a multi-word launcher counts as built")
-    T.eq(ClaudeLauncher.exists(name: "Nobody", in: apps), false, "no launcher, none built")
+    T.eq(ClaudeLauncher.exists(name: "My-Crew", in: [apps]), true, "a multi-word launcher counts as built")
+    T.eq(ClaudeLauncher.exists(name: "Nobody", in: [apps]), false, "no launcher, none built")
+    let automator = root.appendingPathComponent("Automator")
+    try? fm.createDirectory(at: automator.appendingPathComponent("Claude - Side Job.app"), withIntermediateDirectories: true)
+    T.eq(ClaudeLauncher.exists(name: "Side-Job", in: [apps, automator]), true, "a hand-made launcher in another folder counts")
+    T.eq(ClaudeLauncher.exists(name: "Side-Job", in: [apps]), false, "a folder not searched is not seen")
+    T.eq(ClaudeLauncher.moveToTrash(name: "Side-Job", in: automator) { _ in }, false, "a hand-made launcher is never trashed")
     T.eq(moved, ["Claude - My Team.app"], "the multi-word launcher went")
 }
 

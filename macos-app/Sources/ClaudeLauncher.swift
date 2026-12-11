@@ -14,9 +14,19 @@ enum ClaudeLauncher {
         #"do shell script "/usr/bin/open -n -a Claude --args " & quoted form of ("--user-data-dir=" & POSIX path of (path to home folder) & "Library/Application Support/\#(folder)")"#
     }
 
-    static func exists(name: String, in directory: URL = defaultDirectory) -> Bool {
-        FileManager.default.fileExists(atPath: directory.appendingPathComponent(ProfileNames.launcherName(name)).path)
-            || built(name: name, in: directory) != nil
+    // A launcher made by hand, often with Automator, counts too; only ours is ever trashed.
+    static var searchDirectories: [URL] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return [defaultDirectory, URL(fileURLWithPath: "/Applications"),
+                home.appendingPathComponent("Library/Mobile Documents/com~apple~Automator/Documents")]
+    }
+
+    static func exists(name: String, in directories: [URL] = searchDirectories) -> Bool {
+        let names = Set([name, name.replacingOccurrences(of: "-", with: " ")].map(ProfileNames.launcherName))
+        return directories.contains { directory in
+            names.contains { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
+                || built(name: name, in: directory) != nil
+        }
     }
 
     // A multi-word launcher keeps its spaces while the folder has hyphens, so the identifier decides.

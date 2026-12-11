@@ -61,3 +61,4 @@ Developer notes. See the [main README](../README.md) for what the app does.
 - **Meters.** One update interval drives speed, CPU and RAM; in Low Power Mode it is 5 s. Redrawing the menu bar item is the app's main steady cost, so the interval is the lever.
 - **Refresh.** Profile and VPN rows update in place, and tool rows are rebuilt only when their content changed; the refresh button is a spinner while a read runs. Settings and Usage History are released when closed.
 - **Move to Trash.** Never Default or a running profile, and only a launcher this app built goes with it.
+- **Launchers.** "Launcher ready" also counts a `Claude - <name>.app` made by hand in `~/Applications`, `/Applications` or the iCloud Automator folder.
