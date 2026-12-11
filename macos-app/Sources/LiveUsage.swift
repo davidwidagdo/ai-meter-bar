@@ -100,7 +100,7 @@ enum CodexAppServer {
     static func read(now: Date = Date()) -> LiveRead<CodexReading> {
         guard let path = ToolSession.firstExecutable(candidates) else { return .unavailable }
         let requests = [
-            #"{"method":"initialize","id":1,"params":{"clientInfo":{"name":"ai_meter_bar","title":"AI Meter Bar","version":"2.0.0"}}}"#,
+            #"{"method":"initialize","id":1,"params":{"clientInfo":{"name":"ai_meter_bar","title":"AI Meter Bar","version":"2.1.0"}}}"#,
             #"{"method":"initialized","params":{}}"#,
             #"{"method":"account/rateLimits/read","id":\#(CodexAppServerParser.requestID)}"#,
         ]
