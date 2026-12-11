@@ -41,6 +41,8 @@ final class ProfileRowView: NSStackView {
         dot.filled = model.isRunning
         five.set(model.fiveHour, spoken: QuotaColumn.spoken(owner: model.name, window: "5 hour", cell: model.fiveHour, showLeft: showLeft))
         week.set(model.week, spoken: QuotaColumn.spoken(owner: model.name, window: "weekly", cell: model.week, showLeft: showLeft))
+        five.toolTip = model.fiveHourReset.isEmpty ? nil : model.fiveHourReset
+        week.toolTip = model.weekReset.isEmpty ? nil : model.weekReset
         let running = model.action == .bringToFront
         let label = running ? "Bring \(model.name) to front" : "Open \(model.name)"
         action.image = UI.symbol(running ? "arrow.up.forward" : "play", description: label)
@@ -101,6 +103,40 @@ final class VPNRowView: NSStackView {
 }
 
 // The stack is the scroll view's document, so the panel can grow up to its limit and then scroll.
+// One named window under a profile or tool row.
+final class QuotaLineRowView: NSStackView {
+    private let name = UI.label("", size: 12)
+    private let reset = UI.label("", size: 10.5, color: .secondaryLabelColor)
+    private let column = QuotaColumn()
+
+    init(_ quota: QuotaLine, owner: String, showLeft: Bool) {
+        super.init(frame: .zero)
+        orientation = .horizontal
+        alignment = .centerY
+        distribution = .fill
+        spacing = 10
+        edgeInsets = UI.insets()
+        UI.fix(self, height: UI.subRowHeight)
+        name.lineBreakMode = .byTruncatingTail
+        UI.flexible(name)
+        reset.alignment = .right
+        UI.fix(reset, width: 78)
+        for view in [UI.gap(width: UI.tileSize), name, reset, column, UI.gap(width: UI.actionWidth)] as [NSView] {
+            addArrangedSubview(view)
+        }
+        update(quota, owner: owner, showLeft: showLeft)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(_ quota: QuotaLine, owner: String, showLeft: Bool) {
+        name.stringValue = quota.name
+        name.toolTip = quota.fullName
+        reset.stringValue = quota.reset
+        column.set(quota.cell, spoken: QuotaColumn.spoken(owner: owner, window: quota.fullName, cell: quota.cell, showLeft: showLeft))
+    }
+}
+
 final class PopoverContentView: NSStackView {
     var onRefresh: (() -> Void)?
     var onSettings: ((SettingsTab?) -> Void)?
@@ -167,6 +203,7 @@ final class PopoverContentView: NSStackView {
     private lazy var vpnCard = Self.sectionCard("VPN", rows: vpnRows)
     private let otherRows = UI.column([], spacing: 0)
     private var otherRowsShown = ""
+    private var profileRowsShown = ""
     private lazy var otherCard = Self.sectionCard("Other Tools", rows: otherRows)
     private let emptyLabel = UI.label("No local AI sessions detected yet", color: .secondaryLabelColor)
     private let cpuValue = UI.label("—", weight: .semibold)
@@ -394,40 +431,50 @@ final class PopoverContentView: NSStackView {
             let model = ProfileRowModel.make(name: name, usage: profile.usage, running: profile.isRunning, showLeft: showLeft, now: now, sameAccountAs: sameAs)
             entries.append((profile.folder, model, Monogram.letter(for: name), settings.tint(forFolder: profile.folder)))
         }
-        let current = profileRows.arrangedSubviews.compactMap { $0 as? ProfileRowView }
-        if current.map(\.folder) == entries.map(\.folder) {
-            for (row, entry) in zip(current, entries) {
-                row.update(model: entry.model, letter: entry.letter, hex: entry.hex, showLeft: showLeft)
+        // The lines under a profile are part of the layout; their values update in place.
+        let layout = entries.map { "\($0.folder):\($0.model.extras.map(\.name))" }.joined(separator: "|")
+        if layout == profileRowsShown {
+            var views = profileRows.arrangedSubviews.makeIterator()
+            for entry in entries {
+                (views.next() as? ProfileRowView)?.update(model: entry.model, letter: entry.letter, hex: entry.hex, showLeft: showLeft)
+                for quota in entry.model.extras {
+                    (views.next() as? QuotaLineRowView)?.update(quota, owner: entry.model.name, showLeft: showLeft)
+                }
             }
         } else {
+            profileRowsShown = layout
             profileRows.arrangedSubviews.forEach { $0.removeFromSuperview() }
             for entry in entries {
                 let folder = entry.folder
                 let row = ProfileRowView(folder: folder, model: entry.model, letter: entry.letter, hex: entry.hex, showLeft: showLeft) { [weak self] in
                     self?.onOpenProfile?(folder)
                 }
-                profileRows.addArrangedSubview(row)
-                row.translatesAutoresizingMaskIntoConstraints = false
-                row.widthAnchor.constraint(equalTo: profileRows.widthAnchor).isActive = true
+                Self.add(row, to: profileRows)
+                for quota in entry.model.extras { Self.add(QuotaLineRowView(quota, owner: entry.model.name, showLeft: showLeft), to: profileRows) }
             }
         }
 
         let visible = snapshot.profiles.filter { !settings.hiddenProfiles.contains($0.folder) }
         pausedHint.isHidden = !AISnapshot.hasPausedProfile(visible, now: now)
 
+        let claudeCode = snapshot.claudeCode.map { ClaudeCodeRowModel.make($0, showLeft: showLeft, now: now) }
         let codex = (settings.showCodex ? snapshot.codex : nil).map { CodexRowModel.make($0, showLeft: showLeft, now: now) }
         let antigravity = (settings.showAntigravity ? snapshot.antigravity : nil).map { AntigravityRowModel.make($0, showLeft: showLeft, now: now) }
         let tools = snapshot.tools.filter { $0.isRecent(now: now) && !settings.hiddenTools.contains($0.tool.rawValue) }
             .map { (tool: $0.tool, detail: LastActive.line($0.lastActive, now: now)) }
         // Rebuilt only when what they show changed, so an unchanged refresh costs nothing.
-        let shown = "\(showLeft)|\(String(describing: codex))|\(String(describing: antigravity))|\(tools.map { "\($0.tool.rawValue):\($0.detail)" })"
+        let shown = "\(showLeft)|\(claudeCode)|\(String(describing: codex))|\(String(describing: antigravity))|\(tools.map { "\($0.tool.rawValue):\($0.detail)" })"
         if shown != otherRowsShown {
             otherRowsShown = shown
             otherRows.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            for model in claudeCode {
+                addOtherRow(makeWindowsRow(.claude, name: Self.claudeCodeName, detail: model.detail, cells: model.cells, showLeft: showLeft, app: ClaudeInstances.bundleID))
+                for quota in model.cells.extras { addOtherRow(QuotaLineRowView(quota, owner: Self.claudeCodeName, showLeft: showLeft)) }
+            }
             if let codex = codex { addOtherRow(makeCodexRow(codex, showLeft: showLeft)) }
             if let antigravity = antigravity {
                 addOtherRow(makeToolRow(.antigravity, name: "Antigravity", detail: antigravity.detail, app: ToolApps.antigravity))
-                for quota in antigravity.quotas { addOtherRow(makeQuotaRow(quota, showLeft: showLeft)) }
+                for quota in antigravity.quotas { addOtherRow(QuotaLineRowView(quota, owner: "Antigravity", showLeft: showLeft)) }
             }
             for entry in tools {
                 addOtherRow(makeToolRow(entry.tool.mark, name: entry.tool.displayName, detail: entry.detail, app: entry.tool.appBundleID))
@@ -436,22 +483,6 @@ final class PopoverContentView: NSStackView {
         otherCard.isHidden = otherRows.arrangedSubviews.isEmpty
         emptyLabel.isHidden = !(profileRows.arrangedSubviews.isEmpty && otherRows.arrangedSubviews.isEmpty)
         onHeightChange?()
-    }
-
-    private func makeQuotaRow(_ quota: AntigravityRowModel.Quota, showLeft: Bool) -> NSView {
-        let name = UI.label(quota.name, size: 12)
-        name.lineBreakMode = .byTruncatingTail
-        name.toolTip = quota.fullName
-        UI.flexible(name)
-        let reset = UI.label(quota.reset, size: 10.5, color: .secondaryLabelColor)
-        reset.alignment = .right
-        UI.fix(reset, width: 78)
-        let column = QuotaColumn()
-        column.set(quota.cell, spoken: QuotaColumn.spoken(owner: "Antigravity", window: quota.fullName, cell: quota.cell, showLeft: showLeft))
-        let row = UI.row([UI.gap(width: UI.tileSize), name, reset, column, UI.gap(width: UI.actionWidth)])
-        row.edgeInsets = UI.insets()
-        UI.fix(row, height: UI.subRowHeight)
-        return row
     }
 
     // The action column opens the tool's app when it is installed, like a profile row opens Claude.
@@ -472,17 +503,30 @@ final class PopoverContentView: NSStackView {
         return row
     }
 
-    private func addOtherRow(_ row: NSView) {
-        otherRows.addArrangedSubview(row)
+    private static let claudeCodeName = "Claude Code"
+
+    private static func add(_ row: NSView, to rows: NSStackView) {
+        rows.addArrangedSubview(row)
         row.translatesAutoresizingMaskIntoConstraints = false
-        row.widthAnchor.constraint(equalTo: otherRows.widthAnchor).isActive = true
+        row.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
+    }
+
+    private func addOtherRow(_ row: NSView) {
+        Self.add(row, to: otherRows)
+    }
+
+    private func makeWindowsRow(_ mark: ProviderMark, name: String, detail: String, cells: QuotaCells, showLeft: Bool, app: String) -> NSView {
+        let five = QuotaColumn(), week = QuotaColumn()
+        five.set(cells.fiveHour, spoken: QuotaColumn.spoken(owner: name, window: "5 hour", cell: cells.fiveHour, showLeft: showLeft))
+        week.set(cells.week, spoken: QuotaColumn.spoken(owner: name, window: "weekly", cell: cells.week, showLeft: showLeft))
+        five.toolTip = cells.fiveHourReset.isEmpty ? nil : cells.fiveHourReset
+        week.toolTip = cells.weekReset.isEmpty ? nil : cells.weekReset
+        return makeToolRow(mark, name: name, detail: detail, quotas: [five, week], app: app)
     }
 
     private func makeCodexRow(_ model: CodexRowModel, showLeft: Bool) -> NSView {
-        let primary = QuotaColumn(), secondary = QuotaColumn()
-        primary.set(model.fiveHour, spoken: QuotaColumn.spoken(owner: "Codex", window: "5 hour", cell: model.fiveHour, showLeft: showLeft))
-        secondary.set(model.week, spoken: QuotaColumn.spoken(owner: "Codex", window: "weekly", cell: model.week, showLeft: showLeft))
-        return makeToolRow(.openAI, name: "Codex", detail: model.detail, quotas: [primary, secondary], app: ToolApps.codex)
+        let cells = QuotaCells(fiveHour: model.fiveHour, week: model.week, fiveHourReset: "", weekReset: "", extras: [])
+        return makeWindowsRow(.openAI, name: "Codex", detail: model.detail, cells: cells, showLeft: showLeft, app: ToolApps.codex)
     }
 
     private func toggleSessions() {

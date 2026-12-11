@@ -172,7 +172,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard Settings.shared.menuBarMode.showsAI else { return }
         let t = Timer(timeInterval: Self.usageRefreshInterval, repeats: true) { [weak self] _ in
             guard let self = self, !self.signIn.systemAsleep else { return }
-            self.usageCoordinator.refresh()
+            // Live numbers start processes, which Low Power Mode is there to avoid.
+            self.usageCoordinator.refresh(live: !ProcessInfo.processInfo.isLowPowerModeEnabled)
         }
         t.tolerance = Self.usageRefreshInterval * 0.1
         RunLoop.main.add(t, forMode: .common)

@@ -73,11 +73,20 @@ enum TokenFormat {
     }
 }
 
+struct ScopedQuota: Equatable {
+    let name: String
+    let used: Double
+    let resetsAt: Date?
+}
+
 struct ClaudeUsageReading: Equatable {
     let date: Date
     let fiveHourUsed: Double?
     let weekUsed: Double?
     var account: String?
+    var fiveHourResetsAt: Date?
+    var weekResetsAt: Date?
+    var scoped: [ScopedQuota] = []
 }
 
 enum ClaudeUsageResult: Equatable {
@@ -97,6 +106,28 @@ enum AccountUsage {
         return results.map { result in
             guard case .reading(let reading) = result, let account = reading.account, let best = newest[account] else { return result }
             return .reading(best)
+        }
+    }
+
+    // Claude writes its file at most every 15 minutes, so a live reading that young is better.
+    private static let liveWins: TimeInterval = 15 * 60
+
+    static func withLive(files: [ClaudeUsageResult], live: [ClaudeUsageReading], now: Date) -> [ClaudeUsageResult] {
+        let all = merged(files + live.map { .reading($0) })
+        return zip(files, all).map { file, best in
+            guard case .reading(let reading) = file, let account = reading.account,
+                  let fresh = live.first(where: { $0.account == account && now.timeIntervalSince($0.date) < liveWins }) else { return best }
+            return .reading(fresh)
+        }
+    }
+
+    // Accounts no profile shows, one row each however many folders are signed in to them.
+    static func unmatched(_ accounts: [ClaudeCodeAccount], files: [ClaudeUsageResult]) -> [ClaudeCodeAccount] {
+        var seen = Set<String>()
+        for case .reading(let reading) in files { if let account = reading.account { seen.insert(account) } }
+        return accounts.filter { account in
+            guard let id = account.reading.account else { return true }
+            return seen.insert(id).inserted
         }
     }
 }
@@ -127,6 +158,47 @@ enum ProfileAction: Equatable {
     case open, bringToFront
 }
 
+struct QuotaLine: Equatable {
+    let name: String
+    let fullName: String
+    let reset: String
+    let cell: QuotaCell
+}
+
+enum ResetText {
+    static func line(_ date: Date?, now: Date) -> String {
+        guard let date = date else { return "" }
+        return date <= now ? "Reset" : "Resets in \(RelativeAge.short(date.timeIntervalSince(now)))"
+    }
+}
+
+struct QuotaCells: Equatable {
+    let fiveHour: QuotaCell
+    let week: QuotaCell
+    let fiveHourReset: String
+    let weekReset: String
+    let extras: [QuotaLine]
+
+    static let unknown = QuotaCells(fiveHour: .unknown, week: .unknown, fiveHourReset: "", weekReset: "", extras: [])
+
+    static func make(_ r: ClaudeUsageReading, showLeft: Bool, now: Date) -> QuotaCells {
+        let age = now.timeIntervalSince(r.date)
+        let short = QuotaMath.fiveHourFreshness(age: age), long = QuotaMath.weekFreshness(age: age)
+        func cell(_ used: Double?, _ reset: Date?, _ freshness: Freshness) -> QuotaCell {
+            guard used != nil, reset.map({ $0 <= now }) ?? false else { return .make(used: used, freshness: freshness, showLeft: showLeft) }
+            return .make(used: 0, freshness: freshness == .fresh ? .fresh : .stale, showLeft: showLeft)
+        }
+        let fiveHour = r.fiveHourUsed == nil && r.weekUsed != nil ? QuotaCell.noFiveHour : cell(r.fiveHourUsed, r.fiveHourResetsAt, short)
+        let extras = r.scoped.map {
+            QuotaLine(name: $0.name, fullName: "\($0.name), weekly", reset: ResetText.line($0.resetsAt, now: now), cell: cell($0.used, $0.resetsAt, long))
+        }
+        return QuotaCells(fiveHour: fiveHour, week: cell(r.weekUsed, r.weekResetsAt, long),
+                                fiveHourReset: r.fiveHourUsed == nil ? "" : ResetText.line(r.fiveHourResetsAt, now: now),
+                                weekReset: r.weekUsed == nil ? "" : ResetText.line(r.weekResetsAt, now: now),
+                                extras: extras.filter { !$0.cell.isUnknown })
+    }
+}
+
 struct ProfileRowModel: Equatable {
     let name: String
     let status: String
@@ -136,9 +208,12 @@ struct ProfileRowModel: Equatable {
     let fiveHour: QuotaCell
     let week: QuotaCell
     let action: ProfileAction
+    var fiveHourReset = ""
+    var weekReset = ""
+    var extras: [QuotaLine] = []
 
     static func make(name: String, usage: ClaudeUsageResult, running: Bool, showLeft: Bool, now: Date, sameAccountAs: String? = nil) -> ProfileRowModel {
-        var fiveHour = QuotaCell.unknown, week = QuotaCell.unknown
+        var cells = QuotaCells.unknown
         var status = "Usage unavailable"
         var hasUsage = false
         switch usage {
@@ -147,17 +222,16 @@ struct ProfileRowModel: Equatable {
         case .unreadable:
             break
         case .reading(let r):
-            let age = now.timeIntervalSince(r.date)
-            fiveHour = r.fiveHourUsed == nil && r.weekUsed != nil
-                ? .noFiveHour
-                : .make(used: r.fiveHourUsed, freshness: QuotaMath.fiveHourFreshness(age: age), showLeft: showLeft)
-            week = .make(used: r.weekUsed, freshness: QuotaMath.weekFreshness(age: age), showLeft: showLeft)
+            cells = .make(r, showLeft: showLeft, now: now)
             // The row it matches already shows this age, and the width only fits the name.
             status = sameAccountAs.map { "Same as \($0)" } ?? "\(running ? "Running" : "Closed") · \(LastActive.ago(r.date, now: now))"
             hasUsage = true
         }
         return ProfileRowModel(name: name, status: status, isRunning: running, hasUsage: hasUsage, sameAccountAs: sameAccountAs,
-                               fiveHour: fiveHour, week: week, action: running ? .bringToFront : .open)
+                               fiveHour: cells.fiveHour, week: cells.week, action: running ? .bringToFront : .open,
+                               fiveHourReset: cells.fiveHourReset, weekReset: cells.weekReset,
+                               // The row it matches already lists them.
+                               extras: sameAccountAs == nil ? cells.extras : [])
     }
 
     static func menuBarValue(fiveHour: QuotaCell, week: QuotaCell) -> String {
@@ -243,12 +317,7 @@ struct AntigravityLive: Equatable {
 }
 
 struct AntigravityRowModel: Equatable {
-    struct Quota: Equatable {
-        let name: String
-        let fullName: String
-        let reset: String
-        let cell: QuotaCell
-    }
+    typealias Quota = QuotaLine
 
     let detail: String
     let quotas: [Quota]
@@ -266,12 +335,33 @@ struct AntigravityRowModel: Equatable {
             let cell = passed
                 ? QuotaCell.make(used: 0, freshness: freshness == .fresh ? .fresh : .stale, showLeft: showLeft)
                 : QuotaCell.make(used: (1 - quota.left) * 100, freshness: freshness, showLeft: showLeft)
-            let reset = quota.resetsAt.map { passed ? "Reset" : "Resets in \(RelativeAge.short($0.timeIntervalSince(now)))" } ?? ""
-            return Quota(name: quota.name, fullName: quota.fullName, reset: reset, cell: cell)
+            return Quota(name: quota.name, fullName: quota.fullName, reset: ResetText.line(quota.resetsAt, now: now), cell: cell)
         }
         let plan = live.plan.map { $0.lowercased().hasSuffix("plan") ? $0 : "\($0) plan" }
         let detail = age == "now" ? (plan ?? "Updated now") : plan.map { "\($0) · \(age)" } ?? "Updated \(age)"
         return AntigravityRowModel(detail: detail, quotas: quotas)
+    }
+}
+
+// One signed-in Claude Code folder; the label is its folder name, empty for the default one.
+struct ClaudeCodeAccount: Equatable {
+    let label: String
+    let plan: String?
+    let reading: ClaudeUsageReading
+}
+
+struct ClaudeCodeRowModel: Equatable {
+    let detail: String
+    let cells: QuotaCells
+
+    static func make(_ account: ClaudeCodeAccount, showLeft: Bool, now: Date) -> ClaudeCodeRowModel {
+        var parts: [String] = []
+        if let plan = account.plan, !plan.isEmpty { parts.append("\(plan.prefix(1).uppercased())\(plan.dropFirst()) plan") }
+        if !account.label.isEmpty { parts.append(account.label) }
+        let age = LastActive.ago(account.reading.date, now: now)
+        if age != "now" { parts.append(age) }
+        return ClaudeCodeRowModel(detail: parts.isEmpty ? "Current account" : parts.joined(separator: " · "),
+                                  cells: .make(account.reading, showLeft: showLeft, now: now))
     }
 }
 
@@ -368,6 +458,8 @@ struct AISnapshot: Equatable {
     var codex: CodexReading?
     var antigravity: AntigravityStatus?
     var tools: [LocalToolStatus] = []
+    // Claude Code accounts that no profile above already shows.
+    var claudeCode: [ClaudeCodeAccount] = []
 
     private static let pausedAfter: TimeInterval = 20 * 60
 

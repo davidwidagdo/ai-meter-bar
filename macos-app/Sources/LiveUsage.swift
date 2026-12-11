@@ -1,16 +1,16 @@
 import Foundation
 
-private final class LineReader: @unchecked Sendable {
+private final class LineReader<Value>: @unchecked Sendable {
     private let lock = NSLock()
     private let done = DispatchSemaphore(value: 0)
     private var buffer = Data()
-    private var result: CodexReading?
-    private var replied = false
+    private var result: LiveRead<Value> = .unavailable
     private var finished = false
-    private let now: Date
+    private var step: (Data) -> LiveRead<Value>?
     private let maxBytes = 1_000_000
 
-    init(now: Date) { self.now = now }
+    // The step returns nil for a line that does not end the wait.
+    init(step: @escaping (Data) -> LiveRead<Value>?) { self.step = step }
 
     func consume(_ chunk: Data) {
         lock.lock()
@@ -24,13 +24,8 @@ private final class LineReader: @unchecked Sendable {
         while let newline = buffer.firstIndex(of: 0x0A) {
             let line = buffer.subdata(in: buffer.startIndex..<newline)
             buffer.removeSubrange(buffer.startIndex...newline)
-            if let reading = CodexAppServerParser.reading(fromLine: line, now: now) {
-                result = reading
-                finish()
-                return
-            }
-            if CodexAppServerParser.isReply(line) {
-                replied = CodexAppServerParser.isEmptyResult(line)
+            if let verdict = step(line) {
+                result = verdict
                 finish()
                 return
             }
@@ -42,12 +37,53 @@ private final class LineReader: @unchecked Sendable {
         done.signal()
     }
 
-    func wait(timeout: TimeInterval) -> LiveRead<CodexReading> {
+    func wait(timeout: TimeInterval) -> LiveRead<Value> {
         _ = done.wait(timeout: .now() + timeout)
         lock.lock()
         defer { lock.unlock() }
-        if let result = result { return .reading(result) }
-        return replied ? .empty : .unavailable
+        return result
+    }
+}
+
+// Starts a tool's own command once, asks over its standard input and ends it.
+enum ToolSession {
+    private static let timeout: TimeInterval = 8
+
+    static func ask<Value>(path: String, arguments: [String], environment edit: (inout [String: String]) -> Void = { _ in },
+                           requests: [String], step: @escaping (Data) -> LiveRead<Value>?) -> LiveRead<Value> {
+        let process = Process(), input = Pipe(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        // The caller's folder could hold project settings the tool would load.
+        process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
+        // An npm install starts with env node, and a login item gets only the system PATH.
+        var environment = ProcessInfo.processInfo.environment
+        let folder = (path as NSString).deletingLastPathComponent
+        environment["PATH"] = ([folder, "/opt/homebrew/bin", "/usr/local/bin"] + [environment["PATH"] ?? "/usr/bin:/bin"]).joined(separator: ":")
+        edit(&environment)
+        process.environment = environment
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        let reader = LineReader(step: step)
+        output.fileHandleForReading.readabilityHandler = { reader.consume($0.availableData) }
+        guard (try? process.run()) != nil else {
+            output.fileHandleForReading.readabilityHandler = nil
+            return .unavailable
+        }
+        // A tool that exits early must not take this app down with SIGPIPE.
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        try? input.fileHandleForWriting.write(contentsOf: Data((requests.joined(separator: "\n") + "\n").utf8))
+        let reading = reader.wait(timeout: timeout)
+        output.fileHandleForReading.readabilityHandler = nil
+        try? input.fileHandleForWriting.close()
+        LocalCommand.stop(process)
+        return reading
+    }
+
+    static func firstExecutable(_ candidates: [String]) -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return candidates.map { $0.hasPrefix("~/") ? home + $0.dropFirst(1) : $0 }.first(where: FileManager.default.isExecutableFile(atPath:))
     }
 }
 
@@ -58,43 +94,60 @@ enum CodexAppServer {
         "/Applications/Codex.app/Contents/Resources/codex",
         "/opt/homebrew/bin/codex",
         "/usr/local/bin/codex",
+        "~/.local/bin/codex",
     ]
-    private static let timeout: TimeInterval = 8
 
     static func read(now: Date = Date()) -> LiveRead<CodexReading> {
-        guard let path = candidates.first(where: FileManager.default.isExecutableFile(atPath:)) else { return .unavailable }
-        let process = Process(), input = Pipe(), output = Pipe()
-        process.executableURL = URL(fileURLWithPath: path)
-        process.arguments = ["app-server"]
-        // The caller's folder could hold project settings the tool would load.
-        process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-        // An npm install starts with env node, and a login item gets only the system PATH.
-        var environment = ProcessInfo.processInfo.environment
-        let folder = (path as NSString).deletingLastPathComponent
-        environment["PATH"] = ([folder, "/opt/homebrew/bin", "/usr/local/bin"] + [environment["PATH"] ?? "/usr/bin:/bin"]).joined(separator: ":")
-        process.environment = environment
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        let reader = LineReader(now: now)
-        output.fileHandleForReading.readabilityHandler = { reader.consume($0.availableData) }
-        guard (try? process.run()) != nil else {
-            output.fileHandleForReading.readabilityHandler = nil
-            return .unavailable
-        }
-        // A tool that exits early must not take this app down with SIGPIPE.
-        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        guard let path = ToolSession.firstExecutable(candidates) else { return .unavailable }
         let requests = [
             #"{"method":"initialize","id":1,"params":{"clientInfo":{"name":"ai_meter_bar","title":"AI Meter Bar","version":"2.0.0"}}}"#,
             #"{"method":"initialized","params":{}}"#,
             #"{"method":"account/rateLimits/read","id":\#(CodexAppServerParser.requestID)}"#,
         ]
-        try? input.fileHandleForWriting.write(contentsOf: Data((requests.joined(separator: "\n") + "\n").utf8))
-        let reading = reader.wait(timeout: timeout)
-        output.fileHandleForReading.readabilityHandler = nil
-        try? input.fileHandleForWriting.close()
-        LocalCommand.stop(process)
-        return reading
+        return ToolSession.ask(path: path, arguments: ["app-server"], requests: requests) { line in
+            if let reading = CodexAppServerParser.reading(fromLine: line, now: now) { return .reading(reading) }
+            guard CodexAppServerParser.isReply(line) else { return nil }
+            return CodexAppServerParser.isEmptyResult(line) ? .empty : .unavailable
+        }
+    }
+}
+
+// Starts Claude Code once per folder and ends it, so the bar never touches a Claude login.
+enum ClaudeCodeCLI {
+    private static let candidates = ["~/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude", "~/.claude/local/claude"]
+    // Safe mode runs no hooks, plugins or MCP servers; bare mode would also drop the sign-in.
+    private static let arguments = ["--safe-mode", "--print", "--input-format", "stream-json", "--output-format", "stream-json",
+                                    "--verbose", "--no-session-persistence"]
+    private static let inherited = ["CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"]
+
+    static var isInstalled: Bool { ToolSession.firstExecutable(candidates) != nil }
+
+    static func read(_ folder: ClaudeCodeFolder, now: Date = Date()) -> LiveRead<ClaudeCodeAccount> {
+        guard let path = ToolSession.firstExecutable(candidates) else { return .unavailable }
+        let requests = [
+            #"{"type":"control_request","request_id":"\#(ClaudeCodeReplies.accountRequest)","request":{"subtype":"initialize"}}"#,
+            #"{"type":"control_request","request_id":"\#(ClaudeCodeReplies.usageRequest)","request":{"subtype":"get_usage","skip_behaviors":true}}"#,
+        ]
+        var replies = ClaudeCodeReplies(label: folder.label, now: now)
+        return ToolSession.ask(path: path, arguments: arguments, environment: { environment in
+            inherited.forEach { environment[$0] = nil }
+            if let dir = folder.configDir { environment["CLAUDE_CONFIG_DIR"] = dir.path }
+        }, requests: requests) { replies.consume($0) }
+    }
+
+    // One process per folder at the same time; a folder that does not answer keeps its last reading.
+    static func readAll(keeping last: [ClaudeCodeAccount], now: Date = Date()) -> [ClaudeCodeAccount] {
+        let folders = ClaudeCodeFolders.found()
+        let lock = NSLock()
+        var results = [ClaudeCodeAccount?](repeating: nil, count: folders.count)
+        DispatchQueue.concurrentPerform(iterations: folders.count) { index in
+            let folder = folders[index]
+            let next = read(folder, now: now).next(keeping: last.first { $0.label == folder.label })
+            lock.lock()
+            results[index] = next
+            lock.unlock()
+        }
+        return results.compactMap { $0 }
     }
 }
 
@@ -211,10 +264,15 @@ enum LocalCommand {
 struct LiveUsage {
     var codex: CodexReading?
     var antigravity: AntigravityLive?
+    var claudeCode: [ClaudeCodeAccount] = []
 
     mutating func update() {
         // A hidden tool is not asked, so the bar handles no session value it will not show.
         if Settings.shared.showCodex { codex = CodexAppServer.read().next(keeping: codex) }
         if Settings.shared.showAntigravity { antigravity = AntigravityServer.read().next(keeping: antigravity) }
+    }
+
+    mutating func updateClaudeCode() {
+        claudeCode = Settings.shared.showClaudeCode ? ClaudeCodeCLI.readAll(keeping: claudeCode) : []
     }
 }

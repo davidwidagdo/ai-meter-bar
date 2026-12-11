@@ -56,6 +56,7 @@ final class Settings {
         static let usageShowLeft = "usageShowLeft"
         static let showCodex = "showCodex"
         static let showAntigravity = "showAntigravity"
+        static let showClaudeCode = "showClaudeCode"
         static let profileAliases = "claudeProfileAliases"
         static let profileTints = "claudeProfileTints"
         static let hiddenProfiles = "hiddenClaudeProfiles"
@@ -135,6 +136,11 @@ final class Settings {
     var showAntigravity: Bool {
         get { defaults.object(forKey: Key.showAntigravity) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Key.showAntigravity) }
+    }
+
+    var showClaudeCode: Bool {
+        get { defaults.object(forKey: Key.showClaudeCode) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.showClaudeCode) }
     }
 
     // macOS service IDs only; names stay with the VPN app.

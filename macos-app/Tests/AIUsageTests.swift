@@ -310,3 +310,105 @@ func testSessionParser() {
     let hugeReset = CodexReading(primary: CodexWindow(usedPercent: 7, windowMinutes: 300, resetsAt: Date(timeIntervalSince1970: 1e300)), secondary: nil)
     T.eq(CodexRowModel.make(hugeReset, showLeft: true, now: hugeNow).detail, "5h resets in 365000d", "huge reset date builds a clamped row")
 }
+
+func testClaudeCode() {
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    let account = #"{"type":"control_response","response":{"subtype":"success","request_id":"account","response":{"account":{"email":"someone@example.com"},"stored_login_organization_uuid":"org-1"}}}"#
+    let usage = #"{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"limits":[{"kind":"session","percent":28,"resets_at":"1970-01-12T14:46:40.402020+00:00"},{"kind":"weekly_all","percent":4,"resets_at":"1970-01-13T13:46:40+00:00"},{"kind":"weekly_scoped","percent":150,"resets_at":null,"scope":{"model":{"display_name":"Sample"}}},{"kind":"weekly_scoped","percent":9,"scope":null},{"kind":"other","percent":77}]}}}}"#
+
+    var replies = ClaudeCodeReplies(label: ".sample", now: now)
+    T.expect(replies.consume(data("garbage")) == nil, "garbage does not end the wait")
+    T.expect(replies.consume(data(#"{"type":"system","subtype":"init"}"#)) == nil, "another message does not end the wait")
+    T.expect(replies.consume(data(#"{"type":"control_response","response":{"subtype":"success","request_id":"else","response":{}}}"#)) == nil, "another reply does not end the wait")
+    T.expect(replies.consume(data(account)) == nil, "the sign-in reply waits for the usage reply")
+    guard case .reading(let read)? = replies.consume(data(usage)) else { return T.expect(false, "claude code usage is read") }
+    T.eq(read.label, ".sample", "claude code keeps its folder label")
+    T.eq(read.plan, "max", "claude code plan")
+    T.eq(read.reading.account, "org-1", "claude code account comes from the sign-in reply")
+    T.eq(read.reading.date, now, "a live reading is dated now")
+    T.eq(read.reading.fiveHourUsed, 28, "claude code session window")
+    T.expect(abs((read.reading.fiveHourResetsAt?.timeIntervalSince1970 ?? 0) - 1_003_600) < 1, "a six-digit fraction still parses")
+    T.eq(read.reading.weekUsed, 4, "claude code weekly window")
+    T.eq(read.reading.weekResetsAt, Date(timeIntervalSince1970: 1_086_400), "claude code weekly reset")
+    T.eq(read.reading.scoped, [ScopedQuota(name: "Sample", used: 100, resetsAt: nil)], "a scoped window needs a name and is clamped")
+    T.expect(!String(describing: read).contains("example.com"), "the email in the sign-in reply is never kept")
+
+    var named = ClaudeCodeReplies(label: "", now: now)
+    let older = #"{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"rate_limits":{"seven_day":{"utilization":31,"resets_at":"1970-01-13T13:46:40+00:00"},"five_hour":null}}}}"#
+    guard case .reading(let fallback)? = named.consume(data(older)) else { return T.expect(false, "named windows are read without a list") }
+    T.eq(fallback.reading.weekUsed, 31, "named weekly window")
+    T.expect(fallback.reading.fiveHourUsed == nil && fallback.reading.account == nil, "no session window and no account")
+
+    func verdict(_ line: String) -> String {
+        var fresh = ClaudeCodeReplies(label: "", now: now)
+        switch fresh.consume(data(line)) {
+        case .reading?: return "reading"
+        case .empty?: return "empty"
+        case .unavailable?: return "unavailable"
+        case nil: return "waiting"
+        }
+    }
+    T.eq(verdict(#"{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"rate_limits_available":false,"rate_limits":null}}}"#), "empty", "signed out clears the reading")
+    T.eq(verdict(#"{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"rate_limits":{"limits":[]}}}}"#), "empty", "no windows clears the reading")
+    T.eq(verdict(#"{"type":"control_response","response":{"subtype":"error","request_id":"usage","error":"x"}}"#), "unavailable", "an error keeps the last reading")
+    T.eq(verdict(#"{"type":"control_response","response":{"subtype":"error","request_id":"account","error":"x"}}"#), "unavailable", "a failed start keeps the last reading")
+    T.eq(verdict(#"{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"rate_limits":{"limits":[{"kind":"session","percent":"28"},{"kind":"weekly_all","percent":-1}]}}}}"#), "empty", "bad numbers are not windows")
+
+    func file(_ account: String?, minutesAgo: Double, week: Double) -> ClaudeUsageResult {
+        .reading(ClaudeUsageReading(date: now.addingTimeInterval(-minutesAgo * 60), fiveHourUsed: 10, weekUsed: week, account: account))
+    }
+    func live(_ account: String?, minutesAgo: Double, label: String = "") -> ClaudeCodeAccount {
+        ClaudeCodeAccount(label: label, plan: "pro", reading: ClaudeUsageReading(
+            date: now.addingTimeInterval(-minutesAgo * 60), fiveHourUsed: 50, weekUsed: 60, account: account,
+            fiveHourResetsAt: now.addingTimeInterval(3600), weekResetsAt: now.addingTimeInterval(-60),
+            scoped: [ScopedQuota(name: "Sample", used: 20, resetsAt: now.addingTimeInterval(86400))]))
+    }
+    func week(_ result: ClaudeUsageResult) -> Double? {
+        if case .reading(let reading) = result { return reading.weekUsed }
+        return nil
+    }
+    let files = [file("a", minutesAgo: 2, week: 1), file("b", minutesAgo: 30, week: 2), .noData, file(nil, minutesAgo: 1, week: 3)]
+    let mixed = AccountUsage.withLive(files: files, live: [live("a", minutesAgo: 5).reading, live("b", minutesAgo: 40).reading, live("c", minutesAgo: 0).reading], now: now)
+    T.eq(mixed.count, files.count, "one result per profile, live readings add none")
+    T.eq(week(mixed[0]), 60, "a young live reading beats a newer file sample")
+    T.eq(week(mixed[1]), 2, "an old live reading loses to a newer file sample")
+    T.eq(mixed[2], .noData, "a profile without data stays so")
+    T.eq(week(mixed[3]), 3, "a reading without an account takes no one else's")
+    T.eq(week(AccountUsage.withLive(files: [file("b", minutesAgo: 90, week: 2)], live: [live("b", minutesAgo: 40).reading], now: now)[0]), 60, "an old live reading still beats an older file")
+
+    let rest = AccountUsage.unmatched([live("a", minutesAgo: 0), live("c", minutesAgo: 0, label: ".one"), live("c", minutesAgo: 0, label: ".two"), live(nil, minutesAgo: 0, label: ".three")], files: files)
+    T.eq(rest.map(\.label), [".one", ".three"], "a row only for accounts no profile shows, once each")
+
+    let cells = QuotaCells.make(live("a", minutesAgo: 0).reading, showLeft: true, now: now)
+    T.eq(cells.fiveHour.text, "50%", "live session cell")
+    T.eq(cells.fiveHourReset, "Resets in 1h", "session reset text")
+    T.eq(cells.week.text, "100%", "a passed reset reads as full")
+    T.eq(cells.weekReset, "Reset", "passed reset text")
+    T.eq(cells.extras.map(\.name), ["Sample"], "a scoped window becomes a line")
+    T.eq(cells.extras.first?.cell.text, "80%", "scoped line value")
+    T.eq(cells.extras.first?.reset, "Resets in 1d", "scoped line reset")
+    T.eq(QuotaCells.make(ClaudeUsageReading(date: now, fiveHourUsed: nil, weekUsed: 5), showLeft: true, now: now).fiveHour, .noFiveHour, "a plan without a session window says so")
+    let plain = ProfileRowModel.make(name: "One", usage: file("a", minutesAgo: 2, week: 1), running: true, showLeft: true, now: now)
+    T.expect(plain.fiveHourReset.isEmpty && plain.extras.isEmpty, "a file reading has no reset and no extra line")
+    let twin = ProfileRowModel.make(name: "Two", usage: .reading(live("a", minutesAgo: 0).reading), running: false, showLeft: true, now: now, sameAccountAs: "One")
+    T.expect(twin.extras.isEmpty, "a profile on the same account does not repeat the extra lines")
+
+    T.eq(ClaudeCodeRowModel.make(live("c", minutesAgo: 0), showLeft: true, now: now).detail, "Pro plan", "claude code row with the default folder")
+    T.eq(ClaudeCodeRowModel.make(live("c", minutesAgo: 12, label: ".sample"), showLeft: true, now: now).detail, "Pro plan · .sample · 12m ago", "claude code row with a folder and an age")
+    T.eq(ClaudeCodeRowModel.make(ClaudeCodeAccount(label: "", plan: nil, reading: live("c", minutesAgo: 0).reading), showLeft: true, now: now).detail, "Current account", "claude code row with nothing to say")
+
+    guard let work = ProcessInfo.processInfo.environment["AIMETERBAR_TEST_DIR"] else { return }
+    let home = URL(fileURLWithPath: work).appendingPathComponent("claude-code-home")
+    let manager = FileManager.default
+    for folder in [".claude", ".second", ".third", ".plain", "Visible"] {
+        try? manager.createDirectory(at: home.appendingPathComponent(folder), withIntermediateDirectories: true)
+    }
+    for folder in [".claude", ".third", ".second", "Visible"] {
+        manager.createFile(atPath: home.appendingPathComponent(folder).appendingPathComponent(".claude.json").path, contents: Data("{}".utf8))
+    }
+    let found = ClaudeCodeFolders.found(home: home)
+    T.eq(found.map(\.label), ["", ".second", ".third"], "the default folder, then hidden folders Claude Code wrote into")
+    T.expect(found[0].configDir == nil, "the default folder is never named to Claude Code")
+    T.eq(found[1].configDir?.lastPathComponent, ".second", "another folder is named by its path")
+    T.eq(ClaudeCodeFolders.found(home: home.appendingPathComponent("missing")), [], "no Claude Code, no folder")
+}
